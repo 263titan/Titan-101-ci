@@ -1,55 +1,46 @@
-# Titan-101 CI Runner
+# Titan-101 CI Infrastructure
 
-This repository exists for one purpose: **run CI for the private `263titan/Titan-101` monorepo on GitHub's free, unlimited public-repo minutes.** It contains no application source code.
+This repository is the public CI policy and documentation home for the Titan ecosystem. It must not receive, check out, build, or publish artifacts from the private `263titan/Titan-101` monorepo.
 
-## How it works
+## Security boundary
 
-```
-+---------------------+        repository_dispatch (run-ci)         +---------------------+
-|  Titan-101 (private)| ───────────────────────────────────────────► │  Titan-101-ci       |
-|   .github/workflows |   payload: { repo, branch, sha, before }     │  (public runner)    │
-|   ci-dispatch.yml   |                                             │                     │
-+---------------------+                                             │  checks out private │
-        ▲                                                           │  code (in-memory)  │
-        │          commit status (ci/titan101-*)                    │  runs full CI       │
-        └────────────────────────────────────────────────────────── ▼  reports status    │
-                                                                    +---------------------+
-```
+- **Private hub — `263titan/Titan-101`:** proprietary source builds, integration tests, hardware tests, security scans, signing, and releases run in workflows owned by the private repository on trusted self-hosted runners labelled `self-hosted` and `titan-hub`.
+- **Public spokes — installer, SDK, plugins, docs:** each public repository validates only its own source on GitHub-hosted runners. Public workflows must not receive private-repository tokens, production secrets, signing keys, or private build artifacts.
+- **This repository:** contains CI policy and documentation. It is not a runner that checks out private source. No workflow in this repository should accept a private-source checkout request.
 
-1. A push to `Titan-101` triggers the tiny `ci-dispatch.yml` workflow (a few seconds of private minutes).
-2. It sends a `repository_dispatch` event to this repo with the branch, commit SHA, and previous SHA.
-3. This workflow checks out the private source directly into the runner workspace (never committed, never persisted — the VM is destroyed after each run), then runs the exact same pipeline as the old in-repo CI:
-   - Install Dependencies → Detect Affected Projects → Build (TS) → Build (Rust Engines) → Unit Tests → Lint & Type Check.
-4. Every job reports a `ci/titan101-*` commit status back to the private repo, so branch protection can require them.
+## Required controls
 
-## Required secrets
+1. Use least-privilege workflow permissions. Start with `contents: read`; grant additional permissions only to the job that needs them.
+2. Do not use `pull_request_target` to check out or execute untrusted pull-request code with write-capable tokens.
+3. Pin third-party GitHub Actions to reviewed full commit SHAs and document the corresponding release tag.
+4. Do not interpolate untrusted event fields directly into shell commands. Pass values through environment variables and validate them.
+5. Keep deployment, package-signing, and production credentials out of public repositories and public runner environments.
+6. Protect private runner groups so only trusted private-repository workflows can schedule jobs on them. Do not expose privileged self-hosted runners to public pull requests.
+7. Use concurrency cancellation, bounded timeouts, and artifact retention limits.
+8. Upload only intentionally public artifacts. Never upload source archives, debug logs, caches, or intermediate outputs containing proprietary code or credentials.
+9. Require review and passing checks before merge; keep dependency and secret scanning enabled on repositories that contain executable code.
+10. Rotate any credential suspected of appearing in logs, commits, workflow artifacts, or public repository settings.
 
-### On this repo (`Titan-101-ci`)
+## Repository responsibilities
 
-| Secret | Purpose |
+| Repository | CI responsibility |
 |---|---|
-| `REPO_ACCESS` | Fine-grained PAT: **Read** access to `Titan-101` repository contents + **Read/Write** commit statuses on `Titan-101`. (A classic PAT with the `repo` scope also works.) Used to check out the private code and to write statuses. |
-| `CODECOV_TOKEN` *(optional)* | Coverage upload, if you use Codecov. |
+| `Titan-101` | Private builds, proprietary tests, hardware integration, security gates, releases |
+| `titan-installer` | Installer source lint, tests, packaging validation; no production signing secrets on untrusted PRs |
+| `titan-sdk` | TypeScript/Python/Rust package builds, tests, API contract checks |
+| `titan-plugins` | Manifest/schema validation, plugin contract tests, package integrity checks |
+| `titan-docs-portal` | Documentation build, link checking, spelling and accessibility checks |
+| `Titan-101-ci` | Shared policy and architecture documentation only |
 
-### On the private repo (`Titan-101`)
+## Operational status
 
-| Secret | Purpose |
-|---|---|
-| `DISPATCH_TOKEN` | Fine-grained PAT: **Read/Write** access to issue/runs / repository_dispatch on this repo (or classic PAT with `repo` scope). Used by `ci-dispatch.yml` to fire the `run-ci` event. |
+The workflow directory currently contains no executable workflow YAML. This README is an architecture and security contract, not evidence that CI jobs, runner protections, branch rules, or security scanners are configured. Those controls must be implemented and verified in the owning repositories.
 
-## Security notes
+## Incident response
 
-- The private source lives only in the runner VM's ephemeral workspace and is destroyed when the run finishes. It is never written into this repository's git history.
-- Never put the `REPO_ACCESS` token anywhere except GitHub Actions secrets.
-- The runner's own `GITHUB_TOKEN` is scoped to this public repo and cannot read the private repo — that is why `REPO_ACCESS` is required.
-
-## Testing locally
-
-Trigger a manual dispatch on the latest main SHA of `Titan-101`:
-
-```bash
-gh api repos/263titan/Titan-101/dispatches -f event_type=run-ci \
-  -f client_payload="{\"repo\":\"263titan/Titan-101\",\"branch\":\"main\",\"sha\":\"<top-of-main>\",\"before\":\"<parent-sha>\"}"
-```
-
-To avoid consuming private minutes on every commit while iterating, temporarily switch `ci-dispatch.yml`'s `on` block to `workflow_dispatch` only.
+If private source or a secret is exposed to a public runner or artifact:
+1. Disable the affected workflow and revoke/rotate exposed credentials immediately.
+2. Restrict or remove exposed artifacts and logs where possible.
+3. Determine the affected commit, run, runner, and artifact scope.
+4. Review audit logs and downstream access.
+5. Restore CI only after the trust boundary and permissions have been verified.
